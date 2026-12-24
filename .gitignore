@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.DS_Store
+.env
+*.log
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.vscode/
+.idea/
+# Los informes de ConFielato dicen qué nodos tiene instalados quien revisa, y dónde. Viven en data/:
+# son personales y nunca van al repositorio.
+data/
