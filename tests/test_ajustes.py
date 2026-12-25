@@ -97,7 +97,7 @@ class PruebasDeAjustes(unittest.TestCase):
         arbol = ast.parse(fuente)
         comentarios = {t.start[0] for t in tokenize.generate_tokens(io.StringIO(fuente).readline)
                        if t.type == tokenize.COMMENT}
-        lineas = []
+        lineas, nombres = [], []
         for nodo in arbol.body:
             if isinstance(nodo, ast.Expr) and isinstance(nodo.value, ast.Constant) \
                     and isinstance(nodo.value.value, str):
@@ -109,7 +109,9 @@ class PruebasDeAjustes(unittest.TestCase):
             self.assertEqual(nodo.lineno, nodo.end_lineno, f"{nodo.targets[0].id}: ocupa más de una línea")
             self.assertIn(nodo.lineno, comentarios, f"{nodo.targets[0].id}: falta su comentario")
             lineas.append(nodo.lineno)
+            nombres.append(nodo.targets[0].id)
         self.assertEqual(len(lineas), len(set(lineas)), "dos constantes en una línea")
+        self.assertEqual(len(nombres), len(set(nombres)), "una constante definida dos veces")
         self.assertGreater(len(lineas), 40)
 
     def test_T82_ningun_numero_que_decide_algo_esta_fuera_de_ajustes(self):

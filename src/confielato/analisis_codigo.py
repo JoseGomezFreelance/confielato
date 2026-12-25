@@ -28,9 +28,11 @@ from .ajustes import (
     CABECERAS_DE_UN_FICHERO_GENERADO,
     CARACTERES_QUE_SE_ENSENAN_DE_UN_SECRETO,
     CARGAS_DE_PICKLE,
+    CARPETAS_DE_ARRANQUE_DEL_SISTEMA,
     CARPETAS_DE_CONTEXTO_QUE_BAJAN,
     CARPETAS_DE_DOCUMENTACION,
     CARPETAS_DEL_NUCLEO,
+    CLAVE_DE_ARRANQUE_DEL_REGISTRO_DE_WINDOWS,
     CONCHAS_DE_ORDENES,
     EXTENSION_DE_PYTHON_COMPILADO,
     EXTENSIONES_DE_LA_FUENTE_DE_UN_BINARIO,
@@ -45,15 +47,23 @@ from .ajustes import (
     LLAMADA_QUE_REDIRIGE_LA_ENTRADA,
     LLAMADAS_AL_PORTAPAPELES,
     LLAMADAS_DE_ESPIONAJE,
+    LLAMADAS_QUE_ABREN_UN_FICHERO,
     LLAMADAS_QUE_ABREN_UN_SERVIDOR,
     LLAMADAS_QUE_BORRAN,
     LLAMADAS_QUE_DAN_LA_CASA,
     LLAMADAS_QUE_EJECUTAN_PROGRAMAS,
+    LLAMADAS_QUE_ESCRIBEN_EN_EL_REGISTRO_DE_WINDOWS,
     LLAMADAS_QUE_UNEN_RUTAS,
+    LUGAR_DEL_MODO_AL_ABRIR,
     MAXIMO_DE_ELEMENTOS_DE_UNA_CADENA_ARMADA,
     MAXIMO_DE_EVIDENCIAS_POR_HALLAZGO,
+    METODO_QUE_PEGA_TEXTOS,
+    METODOS_DE_UNA_RUTA_QUE_BORRAN,
+    METODOS_DE_UNA_RUTA_QUE_ESCRIBEN,
+    METODOS_QUE_UNEN_RUTAS,
     MODULO_DE_LAS_RUTAS_DE_COMFYUI,
     MODULO_QUE_LANZA_PROGRAMAS,
+    NOMBRES_DE_LAS_RUTAS_POR_SU_LUGAR,
     NOMBRES_QUE_EJECUTAN_TEXTO,
     ORDENES_DE_PIP,
     ORIGENES_DE_TEXTO_OCULTO,
@@ -64,6 +74,7 @@ from .ajustes import (
     PREFIJOS_DE_UN_SECRETO,
     RUTAS_DE_ARRANQUE_DEL_SISTEMA,
     RUTAS_DE_CREDENCIALES,
+    RUTAS_QUE_TOCA_CADA_LLAMADA,
     SITIOS_DE_GITHUB,
     SITIOS_DE_PESOS,
     SITIOS_OFICIALES_DE_PAQUETES,
@@ -82,6 +93,9 @@ _HEXADECIMAL = re.compile(r"[0-9a-fA-F]+")
 _DIRECCION = re.compile(r"(?:https?|wss?|ftp|stratum\+tcp)://[^\s'\"<>)\]]+", re.IGNORECASE)
 _IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
 _PREFIJO_Y_ANFITRION = re.compile(r"(?:[a-z][a-z0-9+.\-]*://)?(\[[^\]]+\]|[^/:?#\s]+)", re.IGNORECASE)
+_EMPIEZA_FUERA = re.compile(r"/(?!dev/null$)|~(?:[/\\]|$)|[A-Za-z]:[/\\]|\\\\(?!\?)")  # `/x`, `~/x`, `C:\x` o `\\equipo\x`; `/dev/null` no guarda nada y `\\?\` es solo un prefijo
+_SEPARADOR = re.compile(r"[/\\]")
+_MODO_DE_ESCRITURA = re.compile(r"(?=.*[wax+])[rwaxbt+U]+")  # el modo de `open` que escribe: no vale cualquier texto con una de esas letras
 _SECRETO = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(p) for p in PREFIJOS_DE_UN_SECRETO)
                       + r")[A-Za-z0-9_\-]{" + str(LARGO_MINIMO_DE_UN_SECRETO) + r",}")
 
@@ -256,6 +270,28 @@ def _es_ruta_de(texto, rutas):
     return False
 
 
+def _argumento(llamada, lugar, nombres):
+    """El argumento de ese lugar (desde 1) o el que se pasa con uno de esos nombres; ninguno si falta o si lo tapa un desempaquetado."""
+    sueltos = llamada.args[:lugar]
+    if len(sueltos) == lugar and not any(isinstance(a, ast.Starred) for a in sueltos):
+        return sueltos[-1]
+    return next((k.value for k in llamada.keywords if k.arg in nombres), None)
+
+
+def _heredan(directos, usa):
+    """Los nombres que cumplen algo por sí mismos y {nombre: los que usa su valor} -> esos y los que lo heredan. Cada nombre se mira una vez."""
+    usado_por = {}
+    for nombre, otros in usa.items():
+        for otro in otros:
+            usado_por.setdefault(otro, []).append(nombre)
+    cumplen, pendientes = set(directos), list(directos)
+    while pendientes:
+        nuevos = [n for n in usado_por.get(pendientes.pop(), ()) if n not in cumplen]
+        cumplen.update(nuevos)
+        pendientes.extend(nuevos)
+    return cumplen
+
+
 class _Revisor:
     """Recorre el árbol de un fichero y apunta los hallazgos de partida."""
 
@@ -267,6 +303,8 @@ class _Revisor:
         self.hallazgos = []
         self.ignorados = _docstrings(arbol)
         self.asignaciones = {}
+        self.cumplen = {}  # predicado -> los nombres cuyo valor lo cumple (`_contiene`)
+        self.salen = None  # los nombres cuyo valor es una ruta que sale del nodo (`_sale_del_nodo`)
         self.padres = {}
         for nodo in ast.walk(arbol):
             for hijo in ast.iter_child_nodes(nodo):
@@ -305,17 +343,12 @@ class _Revisor:
 
     def _contiene(self, nodo, predicado):
         """¿El valor o algo de lo que se asignó a los nombres que usa cumple `predicado`?"""
-        pendientes = [nodo]
-        vistos = set()
-        while pendientes:
-            actual = pendientes.pop()
-            for n in ast.walk(actual):
-                if predicado(n):
-                    return True
-                if isinstance(n, ast.Name) and n.id not in vistos:
-                    vistos.add(n.id)
-                    pendientes.extend(self.asignaciones.get(n.id, ()))
-        return False
+        if predicado not in self.cumplen:
+            partes = {nombre: [n for valor in valores for n in ast.walk(valor)] for nombre, valores in self.asignaciones.items()}
+            self.cumplen[predicado] = _heredan([nombre for nombre, nodos in partes.items() if any(predicado(n) for n in nodos)],
+                                               {nombre: {n.id for n in nodos if isinstance(n, ast.Name)} for nombre, nodos in partes.items()})
+        cumplen = self.cumplen[predicado]
+        return any(predicado(n) or (isinstance(n, ast.Name) and n.id in cumplen) for n in ast.walk(nodo))
 
     def _es_oculto(self, n):
         return isinstance(n, ast.Call) and _en_la_lista(self.nombres_de.get(id(n), ()), ORIGENES_DE_TEXTO_OCULTO)
@@ -328,7 +361,7 @@ class _Revisor:
         """Datos que llegan de fuera: red, ficheros, la entrada, el entorno o los argumentos."""
         if self._es_de_red(n):
             return True
-        if isinstance(n, ast.Call) and _en_la_lista(self.nombres_de.get(id(n), ()), ("open", "input")):
+        if isinstance(n, ast.Call) and _en_la_lista(self.nombres_de.get(id(n), ()), (*LLAMADAS_QUE_ABREN_UN_FICHERO, "input")):
             return True
         if isinstance(n, (ast.Attribute, ast.Subscript)):
             base = n.value
@@ -615,83 +648,145 @@ class _Revisor:
         for llamada in self.llamadas:
             nombres = self.nombres_de[id(llamada)]
             atributo = llamada.func.attr if isinstance(llamada.func, ast.Attribute) else None
-            abre_para_escribir = "open" in nombres and self._modo_de_escritura(llamada)
-            borra = _en_la_lista(nombres, LLAMADAS_QUE_BORRAN)
-            escribe = abre_para_escribir or borra or atributo in ATRIBUTOS_QUE_ESCRIBEN_O_BORRAN \
-                or _en_la_lista(nombres, LLAMADAS_QUE_EJECUTAN_PROGRAMAS)
-            if not escribe:
+            if _en_la_lista(nombres, LLAMADAS_QUE_ESCRIBEN_EN_EL_REGISTRO_DE_WINDOWS):
+                al_arrancar = any(CLAVE_DE_ARRANQUE_DEL_REGISTRO_DE_WINDOWS in t.lower() for t in _textos(self.arbol, self.ignorados))
+                self._f8("grave" if al_arrancar else "reparo", llamada, "Escribe en el registro de Windows"
+                         + (", y nombra la clave de lo que arranca con el sistema." if al_arrancar else "."), ["registro"])
+                continue
+            rutas = self._rutas_que_toca(llamada)
+            ejecuta = _en_la_lista(nombres, LLAMADAS_QUE_EJECUTAN_PROGRAMAS)
+            if not rutas and not ejecuta and atributo not in ATRIBUTOS_QUE_ESCRIBEN_O_BORRAN:
                 continue
             textos = _textos(llamada, self.ignorados)
-            arranque = any(r in t for t in textos for r in RUTAS_DE_ARRANQUE_DEL_SISTEMA)
+            arranque = any(r in t for t in textos for r in RUTAS_DE_ARRANQUE_DEL_SISTEMA) \
+                or any(self._contiene(n, self._es_de_arranque) for n in rutas + ([llamada] if ejecuta else []))
             nucleo = any(r in t for t in textos for r in CARPETAS_DEL_NUCLEO)
-            argumento = llamada.args[0] if llamada.args else None
+            fuera = any(self._sale_del_nodo(r) for r in rutas)
+            borra = _en_la_lista(nombres, LLAMADAS_QUE_BORRAN)
             if arranque or nucleo:
                 self._f8("grave", llamada, "Escribe, mueve o borra en " + (
                     "un fichero de arranque del sistema." if arranque else "el núcleo de ComfyUI o de Python."),
                     ["arranque" if arranque else "nucleo"])
-            elif borra and argumento is not None and not _es_literal(argumento):
-                fuera = self._sale_del_nodo(argumento)
+            elif borra and not (rutas and _es_literal(rutas[0])):
                 self._f8("grave" if fuera else "reparo", llamada, "Borra una ruta que se calcula al ejecutar"
                          + (", y sale de la carpeta del nodo." if fuera else "."),
                          ["calculado"] + (["fuera"] if fuera else []))
-            elif abre_para_escribir and argumento is not None and self._contiene(argumento, self._es_folder_paths):
+            elif fuera:
+                borra = borra or atributo in METODOS_DE_UNA_RUTA_QUE_BORRAN
+                self._f8("grave" if borra else "reparo", llamada, ("Borra" if borra else "Escribe") + " fuera de la carpeta del nodo.", ["fuera"])
+            elif not borra and any(self._contiene(r, self._es_folder_paths) for r in rutas):
                 self._f8("nota", llamada, "Escribe en una carpeta de ComfyUI que da `folder_paths`.", [MODULO_DE_LAS_RUTAS_DE_COMFYUI])
 
-    def _modo_de_escritura(self, llamada):
-        modo = llamada.args[1] if len(llamada.args) > 1 else next((k.value for k in llamada.keywords if k.arg == "mode"), None)
-        return isinstance(modo, ast.Constant) and isinstance(modo.value, str) and any(c in modo.value for c in "wax+")
+    def _rutas_que_toca(self, llamada):
+        """Los nodos con las rutas que una llamada escribe, mueve o borra; ninguno si no las escribe o no se sabe cuáles son."""
+        nombres = self.nombres_de[id(llamada)]
+        lugares = {lugar for n in nombres for lugar in RUTAS_QUE_TOCA_CADA_LLAMADA.get(n, ())}
+        rutas = [_argumento(llamada, lugar, NOMBRES_DE_LAS_RUTAS_POR_SU_LUGAR[lugar]) for lugar in sorted(lugares)]
+        if _en_la_lista(nombres, LLAMADAS_QUE_ABREN_UN_FICHERO):
+            rutas = [_argumento(llamada, 1, NOMBRES_DE_LAS_RUTAS_POR_SU_LUGAR[1])] if self._modo_de_escritura(_argumento(llamada, LUGAR_DEL_MODO_AL_ABRIR, ("mode",))) else []
+        elif not lugares and self._es_un_metodo(llamada):
+            metodo = llamada.func.attr
+            escribe = metodo in METODOS_DE_UNA_RUTA_QUE_ESCRIBEN + METODOS_DE_UNA_RUTA_QUE_BORRAN \
+                or (metodo in LLAMADAS_QUE_ABREN_UN_FICHERO and self._modo_de_escritura(_argumento(llamada, 1, ("mode",))))
+            rutas = [llamada.func.value] if escribe else []
+        return [r for r in rutas if r is not None]
+
+    def _modo_de_escritura(self, modo):
+        return isinstance(modo, ast.Constant) and isinstance(modo.value, str) and _MODO_DE_ESCRITURA.fullmatch(modo.value) is not None
+
+    def _es_un_metodo(self, llamada):
+        """¿Se llama sobre un objeto (`ruta.joinpath(x)`) y no es la función de un módulo importado (`os.path.join(a, x)`)?"""
+        if not isinstance(llamada.func, ast.Attribute):
+            return False
+        escrito = nombre_escrito(llamada.func)
+        return escrito is None or escrito.partition(".")[0] not in self.tabla.nombres
 
     def _es_folder_paths(self, n):
         return isinstance(n, ast.Name) and (n.id == MODULO_DE_LAS_RUTAS_DE_COMFYUI or MODULO_DE_LAS_RUTAS_DE_COMFYUI in self.tabla.nombres.get(n.id, ()))
 
-    def _sale_del_nodo(self, raiz, vistos=None):
-        """¿La ruta `raiz` sale de la carpeta del nodo? Mira `..` en cualquier pieza y solo las piezas que mandan (abajo)."""
-        vistos = set() if vistos is None else vistos
-        if any(isinstance(x, ast.Constant) and isinstance(x.value, str) and ".." in x.value.split("/") for x in ast.walk(raiz)):
+    def _es_este_fichero(self, n):
+        return isinstance(n, ast.Name) and n.id == "__file__"
+
+    def _es_de_arranque(self, n):
+        """¿`n` es un texto que nombra algo que el sistema ejecuta al arrancar o al entrar?"""
+        return isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in self.ignorados \
+            and (any(r in n.value for r in RUTAS_DE_ARRANQUE_DEL_SISTEMA) or _es_ruta_de(n.value.lower(), CARPETAS_DE_ARRANQUE_DEL_SISTEMA))
+
+    def _sale_del_nodo(self, ruta):
+        """¿La ruta sale de la carpeta del nodo, por sí misma o por el valor de un nombre con el que empieza?"""
+        if self.salen is None:
+            self.salen = _heredan([nombre for nombre, valores in self.asignaciones.items() if any(self._sale_por_si_misma(v) for v in valores)],
+                                  {nombre: {p.id for v in valores for p in self._piezas_que_mandan(v) if isinstance(p, ast.Name)}
+                                   for nombre, valores in self.asignaciones.items()})
+        return self._sale_por_si_misma(ruta) or any(isinstance(p, ast.Name) and p.id in self.salen for p in self._piezas_que_mandan(ruta))
+
+    def _sale_por_si_misma(self, ruta):
+        """¿Sale sin mirar de dónde vienen sus nombres? O sube más `..` de los que caben, o una pieza que manda empieza fuera.
+
+        Desde `__file__` caben tantos `..` como carpetas haya entre el fichero y la raíz del nodo; desde otro sitio, ninguno."""
+        caben = max(self.ruta.count("/") - 1, 0) if self._contiene(ruta, self._es_este_fichero) else 0
+        if self._subidas(ruta) > caben:
             return True
-        for pieza in self._piezas_que_mandan(raiz):
-            if isinstance(pieza, ast.Name):
-                if pieza.id not in vistos:
-                    vistos.add(pieza.id)
-                    if any(self._sale_del_nodo(v, vistos) for v in self.asignaciones.get(pieza.id, ())):
-                        return True
-            elif isinstance(pieza, ast.Constant) and isinstance(pieza.value, str):
-                if pieza.value.startswith(("/", "~")):
-                    return True
-            elif self._es_la_casa(pieza):
-                return True
-        return False
+        return any(self._es_la_casa(p) or (isinstance(p, ast.Constant) and isinstance(p.value, str) and _EMPIEZA_FUERA.match(p.value) is not None)
+                   for p in self._piezas_que_mandan(ruta))
+
+    def _subidas(self, ruta):
+        """Cuántos `..` hay en los trozos de una ruta. Los de `nombre.replace("..", "")` no cuentan: ahí se limpia el nombre."""
+        cuantas, pendientes = 0, [ruta]
+        while pendientes:
+            n = pendientes.pop()
+            if isinstance(n, ast.Constant):
+                cuantas += _SEPARADOR.split(n.value).count("..") if isinstance(n.value, str) else 0
+            elif isinstance(n, ast.Call) and self._es_un_metodo(n) and n.func.attr not in METODOS_QUE_UNEN_RUTAS:
+                pendientes.append(n.func.value)
+            else:
+                pendientes.extend(ast.iter_child_nodes(n))
+        return cuantas
 
     def _es_absoluta(self, n):
-        return isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.startswith("/")
+        return isinstance(n, ast.Constant) and isinstance(n.value, str) and not n.value.startswith("~") and _EMPIEZA_FUERA.match(n.value) is not None
 
-    def _piezas_que_mandan(self, n):
+    def _piezas_que_mandan(self, ruta):
         """Las piezas de una ruta armada que deciden dónde empieza: la primera, y toda pieza absoluta posterior.
 
         `a + "/x"` empieza donde `a`; `os.path.join(a, "/x")` y `Path(a) / "/x"` empiezan en `/x`, porque una pieza
-        absoluta descarta lo anterior."""
-        if isinstance(n, ast.BinOp):
-            propias = self._piezas_que_mandan(n.left)
-            return propias + ([n.right] if isinstance(n.op, ast.Div) and self._es_absoluta(n.right) else [])
-        if isinstance(n, ast.JoinedStr):
-            return self._piezas_que_mandan(n.values[0]) if n.values else [n]
-        if isinstance(n, ast.FormattedValue):
-            return self._piezas_que_mandan(n.value)
-        if isinstance(n, ast.Call) and n.args and not self._es_la_casa(n):
-            propias = self._piezas_que_mandan(n.args[0])
-            if _en_la_lista(self.nombres_de.get(id(n), ()), LLAMADAS_QUE_UNEN_RUTAS):
-                propias += [a for a in n.args[1:] if self._es_absoluta(a)]
-            return propias
-        return [n]
+        absoluta descarta lo anterior. Un método empieza donde su objeto: `ruta.joinpath(x)`, `ruta.resolve()`."""
+        mandan, pendientes = [], [ruta]
+        while pendientes:
+            n = pendientes.pop()
+            if isinstance(n, ast.BinOp):
+                pendientes.append(n.left)
+                mandan += [n.right] if isinstance(n.op, ast.Div) and self._es_absoluta(n.right) else []
+            elif isinstance(n, ast.JoinedStr) and n.values:
+                pendientes.append(n.values[0])
+            elif isinstance(n, ast.FormattedValue):
+                pendientes.append(n.value)
+            elif isinstance(n, ast.IfExp):
+                pendientes += [n.body, n.orelse]
+            elif isinstance(n, ast.BoolOp):
+                pendientes += n.values
+            elif isinstance(n, ast.Call) and n.args and _en_la_lista(self.nombres_de.get(id(n), ()), LLAMADAS_QUE_UNEN_RUTAS):
+                pendientes.append(n.args[0])
+                mandan += [a for a in n.args[1:] if self._es_absoluta(a)]
+            elif isinstance(n, ast.Call) and self._es_la_casa(n):
+                mandan.append(n)
+            elif isinstance(n, ast.Call) and self._es_un_metodo(n) and n.func.attr != METODO_QUE_PEGA_TEXTOS:
+                pendientes.append(n.func.value)
+                mandan += [a for a in n.args if n.func.attr in METODOS_QUE_UNEN_RUTAS and self._es_absoluta(a)]
+            elif isinstance(n, ast.Call) and n.args:
+                pendientes.append(n.args[0])
+            else:
+                mandan.append(n)
+        return mandan
 
     def _es_la_casa(self, n):
-        """¿`n` da la carpeta del usuario? `expanduser`, `Path.home()` o el entorno (`HOME`, `USERPROFILE`…)."""
+        """¿`n` da la carpeta del usuario? `Path.home()` o el entorno (`HOME`, `USERPROFILE`…)."""
         if isinstance(n, ast.Call):
             if _en_la_lista(self.nombres_de.get(id(n), ()), LLAMADAS_QUE_DAN_LA_CASA):
                 return True
-            return self._variable_de_entorno(n) in VARIABLES_DE_ENTORNO_DE_LA_CASA
+            return (self._variable_de_entorno(n) or "").upper() in VARIABLES_DE_ENTORNO_DE_LA_CASA  # Windows no distingue mayúsculas
         if isinstance(n, ast.Subscript) and "os.environ" in self._resolver(n.value):
-            return isinstance(n.slice, ast.Constant) and n.slice.value in VARIABLES_DE_ENTORNO_DE_LA_CASA
+            return isinstance(n.slice, ast.Constant) and str(n.slice.value).upper() in VARIABLES_DE_ENTORNO_DE_LA_CASA
         return False
 
     def _f8(self, gravedad, llamada, que_es, rasgos):

@@ -105,6 +105,8 @@ lugar de `python3`.
 
 - Lee el código sin ejecutarlo: lo que un nodo arma al funcionar no se puede ver, y el informe lo
   dice.
+- Avisa si un nodo escribe o borra fuera de su carpeta cuando la ruta se ve en el código. Si se calcula de una
+  forma que no se puede seguir leyendo, no avisa.
 - Solo revisa ficheros zip.
 - Las dependencias de un paquete que aún no está instalado no se miran: harían falta consultas a
   otros sitios.

@@ -4,9 +4,13 @@
 Se corre desde la raíz del repositorio:
     python3 -m unittest discover -s tests -v
 """
+import ast
+import sys
 import unittest
+from unittest import mock
 
 import _ruta  # noqa: F401  (pone src/ en la ruta de importación)
+from confielato import analisis_codigo
 from confielato.ajustes import (
     CARACTERES_QUE_SE_ENSENAN_DE_UN_SECRETO,
     LARGO_MAXIMO_DE_UNA_EVIDENCIA,
@@ -427,6 +431,7 @@ class PruebasDeF8(unittest.TestCase):
     def test_T18_borrar_una_ruta_calculada_es_reparo_y_grave_si_sale_del_nodo(self):
         """Normas: N13. Datos: casos de MZ47 escritos en la prueba."""
         self.assertEqual(una(self, "import shutil\nshutil.rmtree(ruta)\n", "F8"), "reparo")
+        self.assertEqual(una(self, "import os\nos.remove(*rutas)\n", "F8"), "reparo")
         self.assertEqual(una(self, "import os\nos.remove(carpeta + '/x')\n", "F8"), "reparo")  # '/x' es un final, no una raíz
         self.assertEqual(una(self, "import os\nos.remove('/etc/' + nombre)\n", "F8"), "grave")
         self.assertEqual(una(self, "import os\nos.remove(carpeta + '/../x')\n", "F8"), "grave")
@@ -477,9 +482,93 @@ class PruebasDeF8(unittest.TestCase):
             with self.subTest(codigo=codigo):
                 self.assertEqual(una(self, codigo, "F8"), "reparo")
 
-
+    def test_T18_escribir_y_leer_en_la_propia_carpeta_no_es_un_hallazgo(self):
         """Normas: N13. Datos: casos escritos en la prueba."""
         self.assertEqual(gravedades(analizar(self, "open('datos.txt', 'w').write('x')\nopen('datos.txt').read()\n"), "F8"), [])
+
+    def _comprobar(self, casos, ruta=A):
+        """`{código: gravedad del único hallazgo F8, o ninguna si no debe haberlo}`."""
+        for codigo, gravedad in casos.items():
+            with self.subTest(codigo=codigo):
+                hallazgos = juntar_por_familia_y_fichero([h for h in analizar(self, codigo, ruta) if h.familia == "F8"])
+                self.assertEqual([h.gravedad for h in hallazgos], [gravedad] if gravedad else [])
+
+    def test_T18_escribir_fuera_de_la_carpeta_es_reparo_en_todos_los_sistemas(self):
+        """Normas: N13. Datos: casos escritos en la prueba."""
+        self._comprobar(dict.fromkeys((
+            "import os\nopen(os.path.expanduser('~/x.txt'), 'w')\n",
+            "import os\nopen(os.path.join(os.environ['AppData'], 'x'), 'wb')\n",
+            "open('/etc/x', mode='a')\n",
+            "import os\nopen(os.getenv('LocalAppData') + '/x', 'w')\n",
+            "open('C:\\\\datos\\\\x', 'w')\n",
+            "open('\\\\\\\\equipo\\\\x', 'w')\n",
+            "open('../otro_nodo/__init__.py', 'w')\n",
+            "open('..\\\\otro_nodo\\\\__init__.py', 'w')\n",
+            "import io\nio.open('/etc/x', 'w')\n",
+            "from shutil import copy\ncopy('a', '/etc/x')\n",
+            "import shutil\nshutil.copytree('a', dst='/etc/x')\n",
+            "import shutil, os\nshutil.move(os.path.expanduser('~/fotos'), 'aqui')\n",
+            "from pathlib import Path\n(Path.home() / 'x').write_text('x')\n",
+            "from pathlib import Path\nPath.home().joinpath('x').open('w')\n",
+            "from pathlib import Path\nPath(carpeta).joinpath('/etc/x').touch()\n",
+            "from pathlib import Path\nPath('~/x').expanduser().write_bytes(b'x')\n",
+            "import os\nbase = os.getenv('X') or os.path.expanduser('~')\nruta = base + '/x'\nopen(ruta, 'w')\n",
+            "open('~/{}'.format(nombre) if nombre else 'x', 'w')\n"), "reparo"))
+
+    def test_T18_lo_que_no_se_ve_que_salga_no_da_falsa_alarma(self):
+        """Normas: N13. Datos: casos escritos en la prueba."""
+        self._comprobar(dict.fromkeys((
+            "open(ruta, 'w')\n", "import os\nopen(os.path.expanduser(ruta), 'w')\n",
+            "open('/etc/x')\n", "open('/etc/x', 'r')\n", "open('/dev/null', 'w')\n",
+            "import os\nopen(os.path.join(salida, nombre.replace('..', '')), 'w')\n",
+            "open('/'.join([carpeta, 'x']), 'w')\n", "open('\\\\\\\\?\\\\' + ruta, 'w')\n",
+            "nombre = nombre.replace('/', '_')\n", "texto.write('autostart')\n",
+            "import shutil\nshutil.copy('/etc/x', 'aqui')\n", "import shutil\nshutil.copy(*pares, '/etc/x')\n",
+            "import zipfile\nzipfile.ZipFile('/etc/x.zip').open('datos.txt')\n",
+            "from pathlib import Path\nPath(__file__).with_name('x').write_text('x')\n",
+            "temporal.unlink()\n"), None))
+
+    def test_T18_desde_el_propio_fichero_se_puede_subir_hasta_la_raiz_del_nodo_y_no_mas(self):
+        """Normas: N13. Datos: casos escritos en la prueba, en un fichero de la raíz y en uno de una subcarpeta."""
+        uno = "import os\nAQUI = os.path.dirname(__file__)\nopen(os.path.join(AQUI, '..', 'x.json'), 'w')\n"
+        dos = uno.replace("'..'", "'../..'")
+        self._comprobar({uno: None, dos: "reparo", "open('../x.json', 'w')\n": "reparo"}, "nodo/sub/a.py")
+        self._comprobar({uno: "reparo"}, "nodo/a.py")
+
+    def test_T18_borrar_fuera_es_grave_aunque_la_ruta_este_escrita_tal_cual_o_sea_de_pathlib(self):
+        """Normas: N13. Datos: casos escritos en la prueba."""
+        self._comprobar(dict.fromkeys((
+            "import os\nos.remove('/etc/x')\n", "import shutil\nshutil.rmtree('~/fotos')\n",
+            "from pathlib import Path\n(Path.home() / 'x').unlink()\n"), "grave"))
+
+    def test_T18_los_arranques_de_windows_y_linux_son_graves_tambien_por_una_variable(self):
+        """Normas: N13. Datos: casos escritos en la prueba."""
+        inicio = "'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'"
+        self._comprobar(dict.fromkeys((
+            f"import os, shutil\nshutil.copy('x.bat', os.path.join(os.getenv('APPDATA'), {inicio}))\n",
+            "ruta = base + '\\\\START MENU\\\\Programs\\\\Startup\\\\x.bat'\nopen(ruta, 'w')\n",
+            "import os\nopen(os.path.expanduser('~/.config/autostart/x.desktop'), 'w')\n",
+            "from pathlib import Path\n(Path.home() / '.config' / 'systemd' / 'user' / 'x.service').write_text('x')\n",
+            "import os\nrc = os.path.expanduser('~/.bashrc')\nopen(rc, 'a')\n",
+            "import subprocess\norden = 'crontab x'\nsubprocess.run(orden)\n"), "grave"))
+
+    def test_T18_escribir_en_el_registro_de_windows_es_reparo_y_grave_si_nombra_lo_que_arranca(self):
+        """Normas: N13. Datos: casos escritos en la prueba."""
+        abre = "import winreg\nk = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\\{}', 0, winreg.KEY_ALL_ACCESS)\n"
+        run = abre.format("Microsoft\\Windows\\CurrentVersion\\Run")
+        escribe = "winreg.SetValueEx(k, 'x', 0, winreg.REG_SZ, 'x')\n"
+        self._comprobar({abre.format("X") + escribe: "reparo", run + escribe: "grave", run + "winreg.QueryValueEx(k, 'x')\n": None,
+                         "from winreg import CreateKey\nCreateKey(k, 'x')\n": "reparo"})
+
+    def test_T18_una_ruta_retorcida_a_proposito_no_tumba_ni_cuelga_el_analisis(self):
+        """Normas: N06, N13. Datos: ficheros generados al correr; los trozos y los nombres pasan del límite de recursión de Python."""
+        muchos = sys.getrecursionlimit() + 200
+        suma = f"import os\nos.remove({'+'.join(['a'] * muchos)})\n"
+        cadena = "import os\n" + "".join(f"x{i} = x{i + 1}\n" for i in range(muchos)) + f"x{muchos} = '/etc/x'\nos.remove(x0)\n"
+        self._comprobar({suma: "reparo", cadena: "grave"})
+        with mock.patch.object(analisis_codigo.ast, "walk", side_effect=ast.walk) as recorridos:
+            analizar(self, "a = b\n" * muchos + "open(a, 'w')\n" * muchos)
+        self.assertLess(recorridos.call_count, 100 * muchos)  # crece como el fichero, no como su cuadrado
 
 
 class PruebasDeF10(unittest.TestCase):
