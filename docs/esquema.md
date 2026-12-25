@@ -1,25 +1,17 @@
 # ConFielato · esquema
 
-Cuatro vistas del programa:
+**Palabras:**
 
-1. el recorrido de una revisión;
-2. lo que entra y lo que sale: la casa, el zip, las dos API y los informes;
-3. el camino de una descarga;
-4. las salidas fuera de lo normal.
+- **La casa:** la instalación de ComfyUI de quien revisa, con su núcleo, su entorno de Python y sus nodos.
+- **Una mirada:** cada parte de la revisión: técnica, compatibilidad y reputación.
+- **Un hallazgo:** algo que conviene mirar, con su gravedad: nota, reparo o grave.
+- **El registro:** el registro de nodos de Comfy.
 
-**Colores:** azul, disparador · morado, proceso · amarillo (rombo), decisión · turquesa,
-resultado · naranja, salida por fallo o resultado grave · verde, final · rojo con borde grueso,
-punto sin vuelta atrás · gris (cilindro), fichero o carpeta · elipse, actor que no controlamos.
-
-**Palabras:** «la casa» es la instalación de ComfyUI de quien revisa: el núcleo, su entorno de
-Python y los nodos instalados · «el estado» es lo que el programa lleva de caja en caja (la casa,
-el zip leído, los hallazgos, las conexiones hechas) · un hallazgo es algo que conviene mirar, con
-su gravedad: nota, reparo o grave · una mirada es cada una de las tres partes de la revisión:
-técnica, compatibilidad y reputación · «el registro» es el registro de nodos de Comfy.
+**Colores:** azul, disparador; morado, proceso; amarillo en rombo, decisión; turquesa, resultado; naranja,
+fallo o resultado grave; verde, final; rojo de borde grueso, punto sin vuelta atrás. Un cilindro gris es un
+fichero o una carpeta; una elipse, un actor que no controlamos.
 
 ## Vista 1 · El recorrido de una revisión
-
-De que se lanza a que quien revisa decide.
 
 ```mermaid
 flowchart TD
@@ -86,38 +78,26 @@ flowchart TD
     classDef final fill:#b2f2bb,stroke:#22c55e,color:#1e1e1e
 ```
 
-R8 pasa cada descarga que encuentra al camino de una descarga (vista 3). Lo que falla o se cancela
-sale por la vista 4.
+Las descargas que encuentra R8 siguen la vista 3. Lo que falla o se cancela sale por la vista 4.
 
-| Caja | Hace | Entra | Sale | Falla |
-|---|---|---|---|---|
-| R1 | pone el revisor en marcha | la orden `python3 -m confielato`, con sus opciones (`--sin-red` entre ellas) | la orden recibida | un Python anterior al 3.12, o una opción mala: sale por E1 |
-| R2 | pregunta la carpeta de ComfyUI, si no viene en la orden, y comprueba que lo es | la orden recibida | el estado con la ruta de la casa | tres rutas que no valen: sale por E1 |
-| R3 | lee la instalación sin escribir nada en ella; si no aparece el núcleo o el entorno de Python, pide una segunda ruta: no adivina | el estado con la ruta de la casa | el estado con el inventario de la casa | sin una segunda ruta que valga: sale por E1 |
-| R4 | enumera los temporales que dejó una revisión interrumpida (no los borra) y escribe el inventario en la carpeta de datos | el estado con el inventario de la casa | el estado con el informe de la casa | carpeta de datos sin permiso: sale por E3 |
-| R5 | pregunta la ruta del zip, si no viene en la orden, y comprueba que lo es | el estado con el informe de la casa | el estado con el zip validado | tres rutas que no valen: sale por E1 |
-| R6 | abre el zip sin extraerlo, con tope | el estado con el zip validado | el estado con el contenido del zip leído | lista ilegible o todo el zip cifrado: sale por E2, directo a R21 |
-| R7 | enseña lo que dice el zip, pide de dónde se ha bajado y dice a quién preguntará (el registro, primero) y cuántas peticiones, contados los reintentos y las redirecciones | el estado con el zip leído | el estado con el repositorio confirmado, o sin él | — |
-| R8 | busca indicios en el código leído, sin ejecutarlo; cada descarga sigue la vista 3 | el estado con el repositorio confirmado, o sin él | el estado con los hallazgos técnicos | un fichero que no se puede leer se anota y la mirada queda parcial |
-| R9 | compara lo que pide el nodo con lo instalado | el estado con los hallazgos técnicos | el estado con los hallazgos de compatibilidad | — |
-| R10 | separa la revisión que sale a la red de la que no; con `--sin-red`, o sin un repositorio confirmado, no se pregunta a nadie | el estado con los hallazgos de compatibilidad | «con red» o «sin red», con el estado | — |
-| R11 | pregunta por el nodo, con su nombre público, si el zip lo declara. **Punto sin vuelta atrás:** el nombre ya ha llegado al registro, y cancelar después no lo recupera | «con red», con el estado | el estado con lo que dice el registro | sin conexión o respuesta ilegible: sale por E4 |
-| R12 | cuenta cuántas hacen falta, de mínimo a máximo; el tope de 10 incluye los reintentos y las redirecciones | el estado con lo que dice el registro | el estado con las peticiones que hacen falta | — |
-| R13 | pregunta a `/rate_limit`, que no gasta ninguna de las 60 por hora | el estado con las peticiones que hacen falta | el estado con las peticiones que quedan, o «no se pudo saber» | la consulta falla: sale por E7 |
-| R14 | compara lo que queda con lo que hace falta | el estado con las peticiones que quedan, o «no se pudo saber» | «alcanzan», «no se pudo saber» o «no alcanzan», con el estado | — |
-| R15 | avisa y deja elegir entre esperar, seguir o cancelar; esperar solo se ofrece si faltan menos de 15 minutos; en una revisión sin preguntas, sigue con lo que quepa | «no alcanzan», con el estado | «esperar» o «seguir con lo que quepa», con el estado | «cancelar»: sale por E5 |
-| R16 | duerme hasta la hora que dio GitHub, con cuenta atrás | «esperar», con el estado | «ya es la hora», con el estado | Ctrl-C aquí cancela: sale por E5 |
-| R17 | hace una sola consulta a `/rate_limit` | «ya es la hora», con el estado | «alcanzan», «no se pudo saber» o «no alcanzan tras esperar», con el estado | la consulta falla: sale por E7 |
-| R17b | pregunta entre seguir con lo que quepa y cancelar; no hay segunda espera | «no alcanzan tras esperar», con el estado | «seguir con lo que quepa», con el estado | «cancelar»: sale por E5 |
-| R18 | pregunta por el repositorio confirmado y luego por cada otro que declaren el zip o el registro, por orden de importancia | el estado, de R14, R15, R17 o R17b | el estado con los repositorios comparados | GitHub cierra la puerta: sale por E4 |
-| R19 | pregunta por el autor del confirmado, por el de cada otro repositorio y, al final, por la lista de repositorios del primero | el estado con los repositorios comparados | el estado con lo preguntado a GitHub | GitHub cierra la puerta: sale por E4 |
-| R20 | convierte lo preguntado en hallazgos; lo que no se preguntó queda como «no mirada», con su motivo | «sin red», con el estado, de R10; o el estado con lo preguntado a GitHub, de R19 | el estado con los hallazgos de reputación | — |
-| R21 | aplica ocho reglas de arriba abajo; gana la primera que se cumple | el estado con los hallazgos de las tres miradas | el estado con el veredicto | — |
-| R22 | guarda el informe de la revisión, con las conexiones hechas, y anota una línea en el índice | el estado con el veredicto | el estado con el informe escrito | carpeta de datos sin permiso: sale por E3 |
-| R23 | pinta el veredicto en una línea, con la ruta del informe | el estado con el informe escrito | el veredicto en pantalla | — |
-| R24 | nada: el programa ha terminado, con el código 0 | el veredicto en pantalla | la decisión tomada: instalar, cambiar o descartar el nodo | — |
+| Caja | Lo que el dibujo no dice |
+|---|---|
+| R3 | Si no encuentra el núcleo o el entorno de Python, pregunta dónde están: no lo adivina. |
+| R4 | Enumera los temporales que dejó una revisión interrumpida, y no los borra. |
+| R6 | Lee el zip con topes de tamaño y sin extraerlo. |
+| R7 | Antes de salir a la red, dice a quién va a preguntar y cuántas peticiones hará como mucho. |
+| R8 | Un fichero que no se puede leer se anota y deja la mirada a medias. |
+| R10 | Tampoco sale a la red si no se confirma un repositorio. |
+| R11 | Envía el nombre público del nodo, si el zip lo declara: cancelar después no lo recupera. |
+| R12 | El tope es de 10 peticiones, contados los reintentos y las redirecciones. |
+| R13 | Esta consulta no gasta ninguna de las 60 por hora. |
+| R15 | Esperar solo se ofrece si faltan menos de 15 minutos. Una revisión sin preguntas sigue con lo que quepa. |
+| R17b | No hay una segunda espera. |
+| R18 y R19 | Preguntan por orden de importancia, y lo que no cabe queda sin verificar. |
+| R20 | Lo que no se preguntó queda como «no mirada», con su motivo. |
+| R22 | El informe lleva las conexiones hechas. |
 
-**Las ocho reglas del veredicto (R21):**
+**El veredicto (R21)** lo da la primera regla que se cumple, y a su lado se dice lo que quedó sin mirar:
 
 | # | Se cumple si | Veredicto |
 |---|---|---|
@@ -130,10 +110,7 @@ sale por la vista 4.
 | 7 | hay algún reparo | PASA CON REPAROS |
 | 8 | nada de lo anterior | PUEDE PASAR |
 
-**PUEDE PASAR no significa «seguro»:** significa que ninguna mirada ha encontrado nada que obligue
-a pararse. Lo que quedó sin mirar se dice al lado del veredicto.
-
-## Vista 2 · Lo que entra y lo que sale: la casa, el zip, las dos API y los informes
+## Vista 2 · Lo que entra y lo que sale
 
 ```mermaid
 flowchart LR
@@ -175,37 +152,16 @@ flowchart LR
     classDef sinvuelta fill:#ffc9c9,stroke:#c92a2a,stroke-width:4px,color:#1e1e1e
 ```
 
-**Los ficheros**
+- **Nunca ejecuta** el código del nodo ni su `install.py`, y tampoco instala sus paquetes.
+- **Nunca escribe en la casa.** Solo escribe en la carpeta de datos: `data/`, que git ignora, o la que diga
+  `CONFIELATO_DATOS`. Sus permisos son `0700`, y los de sus ficheros, `0600`.
+- **Nunca envía nada de la casa.** A las dos API solo les da, sin credenciales, el nombre público del nodo, el
+  del repositorio y el de su autor.
 
-- **La casa:** la carpeta de ComfyUI de quien revisa. Se lee y no se escribe nada en ella.
-- **El zip:** el nodo que se revisa. Se abre en memoria, con tope: ni se extrae ni se ejecuta.
-- **Carpeta de datos:** lo único que se escribe. Es `data/`, dentro de la del programa e ignorada
-  por git, o la que diga `CONFIELATO_DATOS`. Lleva `informes/`, con una carpeta por informe
-  (`informe.md` para leer e `informe.json` con los mismos datos), e `indice.jsonl`, con una línea
-  por revisión. La carpeta tiene permisos `0700` y los ficheros, `0600`.
-
-| Caja | Hace | Entra | Sale |
-|---|---|---|---|
-| P1 | lee las versiones, los paquetes instalados y los nodos | la carpeta de la casa | el inventario de la casa |
-| P2 | abre el zip en memoria, con tope | el zip | el contenido leído, con lo no leído anotado |
-| P3 | busca indicios en el código sin ejecutarlo; nunca importa, ejecuta ni instala nada del nodo | el contenido leído y la versión de `torch` de la casa | los hallazgos técnicos |
-| P4 | compara lo que pide el nodo con lo instalado | el contenido leído y el inventario | los hallazgos de compatibilidad |
-| P5 | abre las conexiones, solo a dos sitios; es el único módulo con red, sin credenciales y solo de lectura. **Punto sin vuelta atrás:** lo enviado no se recupera | el nombre público de un nodo, de un repositorio o de su autor | lo que contestan, que R20 convierte en hallazgos, y el recuento de peticiones |
-| P6 | aplica reglas ordenadas; gana la primera | los hallazgos de las tres miradas | el veredicto con sus razones |
-| P7 | escribe el informe en la carpeta de datos | un inventario o un veredicto | el informe, en `.md` y en `.json` |
-
-**Nunca se envía:** las rutas de quien revisa · los nombres de los nodos instalados · nada de la
-casa. Solo salen nombres públicos: el del nodo que se revisa, el de un repositorio y el de su autor.
-
-**Nunca se ejecuta:** el código del nodo ni su `install.py`. Tampoco se instalan sus paquetes: se
-lee.
-
-**Nunca se escribe** en la casa. Lo único que se escribe vive en la carpeta de datos.
+Cada informe tiene su carpeta en `informes/`, con `informe.md` para leer e `informe.json` con los mismos datos.
+`indice.jsonl` lleva una línea por revisión.
 
 ## Vista 3 · El camino de una descarga
-
-Desde que el código del nodo nombra una descarga hasta la fila que enseña el informe. ConFielato no
-descarga nada de esas direcciones: solo las lee.
 
 ```mermaid
 flowchart TD
@@ -243,19 +199,18 @@ flowchart TD
     classDef fallo fill:#ffe8cc,stroke:#f76707,color:#1e1e1e
 ```
 
-| Caja | Hace | Entra | Sale |
-|---|---|---|---|
-| D1 | recoge la dirección tal como está escrita | un fichero de código del zip | la dirección o su expresión, con su línea |
-| D2 | mira si la dirección es un literal | la dirección o su expresión, con su línea | «escrita», «en parte escrita» o «no escrita» |
-| D3 | anota la expresión, con todas sus líneas en una sola fila | «no escrita», con la expresión | la fila «no se puede saber de dónde baja leyendo»: reparo, o grave si lo descargado se ejecuta; nunca nota |
-| D4 | lo clasifica por la extensión visible | «escrita» o «en parte escrita», con la dirección | el tipo: dato, pesos con *pickle*, código o desconocido |
-| D5 | compara el propietario con el repositorio confirmado | el tipo, con la dirección | «propio», «tercero», «sitio de pesos» o «desconocido», con el tipo |
-| D6 | mira si la referencia es un commit completo | el origen, con el tipo | «fijada» o «móvil», con el origen |
-| D7 | sigue el uso en el mismo fichero | «fijada» o «móvil», con el origen | «solo se baja», «se carga» o «se ejecuta» |
-| D8 | lee la versión de `torch` de la casa: la protección de `torch.load` solo cuenta desde la 2.6.0 | «se carga con `torch.load`» | «protege» o «no protege»; si la versión no se sabe, «no protege» |
-| D9 | aplica la tabla de abajo y sus modificadores | lo que dicen D4 a D8 | nota, reparo o grave, con su razón |
+ConFielato no descarga nada de esas direcciones: solo las lee en el código.
 
-**La raya (D9):**
+| Caja | Cómo decide |
+|---|---|
+| D3 | Reúne en una fila todas las líneas de la misma expresión. Es un reparo, o grave si lo descargado se ejecuta. |
+| D4 | Por la extensión que se ve en el código. |
+| D5 | Compara el propietario con el repositorio confirmado. |
+| D6 | Solo está fijada si lleva un commit completo. |
+| D7 | Sigue el uso dentro del mismo fichero. |
+| D8 | La protección de `torch.load` cuenta desde la 2.6.0. Si no se sabe la versión, no cuenta. |
+
+**La gravedad (D9)** sale de esta tabla:
 
 | Qué se baja | Se ejecuta | No se ejecuta |
 |---|---|---|
@@ -264,21 +219,14 @@ flowchart TD
 | dato | grave | nota; reparo si el origen es desconocido |
 | desconocido | grave | reparo |
 
-**Los modificadores,** en este orden:
+Y se corrige en este orden:
 
-- una referencia móvil sube un escalón si lo descargado es código o *pickle*;
-- que sea del propio nodo lo baja un escalón; en los pesos con *pickle*, solo si está fijado a un
-  commit completo;
-- `trust_remote_code=True` manda sobre los anteriores: reparo si la revisión está fijada, grave si
-  no;
-- nada baja de reparo si la dirección no está escrita.
-
-**Adónde va cada fila:** todas salen en «Descargas del nodo». Una nota no pesa en el veredicto; un
-reparo lo deja, como mínimo, en PASA CON REPAROS; un grave, en NO LO DEJES PASAR.
+1. Una referencia móvil sube un escalón si se baja código o *pickle*.
+2. Que sea del propio nodo la baja un escalón; en los pesos con *pickle*, solo si está fijada.
+3. `trust_remote_code=True` manda sobre lo anterior: reparo si la revisión está fijada, y grave si no.
+4. Una dirección que no está escrita en el código no baja de reparo.
 
 ## Vista 4 · Las salidas fuera de lo normal
-
-Por dónde sale cada una y qué queda hecho.
 
 ```mermaid
 flowchart LR
@@ -300,15 +248,15 @@ flowchart LR
     classDef fallo fill:#ffe8cc,stroke:#f76707,color:#1e1e1e
 ```
 
-| Caja | Hace | Entra | Sale | Destino |
-|---|---|---|---|---|
-| E1 | avisa de lo que falta | un Python anterior al 3.12, una opción mala, o tres rutas seguidas que no valen (una sola, si la revisión va sin preguntas); viene de R1, R2, R3 y R5 | el aviso impreso | termina con el código 2; si falló en R5, el informe de la casa ya está guardado |
-| E2 | deja el veredicto en «no se puede decidir» | la lista de entradas ilegible, o todo el zip cifrado; viene de R6 | el veredicto con su causa | se saltan las tres miradas; el informe se escribe y el programa termina con el código 0 |
-| E3 | avisa de que no se guarda y enseña el informe entero | una carpeta de datos donde no se puede escribir; viene de R4 y R22 | el aviso y el informe, por pantalla | la revisión sigue |
-| E4 | deja de pedir al sitio que cierra la puerta; sin conexión, a los dos | sin conexión, límite agotado (403 o 429), certificado que no vale, o respuesta ilegible o demasiado grande; viene de R11, R18 y R19 | la reputación, parcial o sin mirar, con su causa | la revisión sigue sin esperar; el informe lo dice |
-| E5 | escribe el informe «REVISIÓN CANCELADA», sin pedir más a GitHub, y muestra su ruta | «cancelar», de R15 o R17b; o Ctrl-C mientras duerme la espera, de R16 | el informe, sin veredicto y con las conexiones hechas | termina con el código 3 |
-| E6 | escribe «Interrumpido» y a qué se había conectado, sin traza | Ctrl-C en cualquier otro punto, también ante una pregunta | la línea impresa | termina con el código 130, sin informe |
-| E7 | sigue sin saber el límite, y avisa si GitHub cierra la puerta | `/rate_limit` sin respuesta, ilegible o con un error; viene de R13 y R17 | «no se pudo saber el límite de antemano» | la revisión sigue |
+| Caja | Cuándo | Qué queda |
+|---|---|---|
+| E1 | Un Python anterior al 3.12, una opción mala o tres rutas que no valen (una, en una revisión sin preguntas) | El aviso; si falló en R5, también el informe de la casa |
+| E2 | La lista de entradas no se puede leer, o todo el zip está cifrado | El informe, sin las tres miradas |
+| E3 | No se puede escribir en la carpeta de datos | El informe, en pantalla |
+| E4 | No hay conexión, se agota el límite, el certificado no vale o la respuesta no se puede leer | La reputación, parcial o sin mirar, con su causa |
+| E5 | Se cancela en R15 o R17b, o con Ctrl-C durante la espera | El informe «REVISIÓN CANCELADA», sin veredicto |
+| E6 | Ctrl-C en cualquier otro momento | Una línea que dice a qué se había conectado, sin informe del nodo |
+| E7 | `/rate_limit` no contesta o no se entiende | La revisión, que sigue sin saber el límite |
 
-**Si se cierra la entrada** (no hay quien conteste): antes de leer el zip, sale por E1; después,
-deja el informe «REVISIÓN CANCELADA» y termina con el código 130.
+Si se cierra la entrada y nadie puede contestar, sale por E1 antes de leer el zip; después, deja el informe
+«REVISIÓN CANCELADA» y termina con el código 130.
